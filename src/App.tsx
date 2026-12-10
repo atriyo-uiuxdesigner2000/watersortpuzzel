@@ -15,6 +15,7 @@ import { GlassTube, type PourFlightTransform } from './components/GlassTube';
 import { VictoryModal } from './components/VictoryModal';
 import { LIQUID_COLORS, TUBE_CAPACITY } from './constants/colors';
 import type {
+  DifficultyTier,
   HintMove,
   LiquidColorId,
   MoveRecord,
@@ -70,6 +71,14 @@ function readStoredBestMap(): Record<number, number> {
   }
 }
 
+const DIFFICULTY_BADGE_CLASSES: Record<DifficultyTier, string> = {
+  Easy: 'border-emerald-200 bg-emerald-50 text-emerald-700',
+  Medium: 'border-sky-200 bg-sky-50 text-sky-700',
+  Hard: 'border-amber-200 bg-amber-50 text-amber-800',
+  Expert: 'border-rose-200 bg-rose-50 text-rose-700',
+  Master: 'border-violet-200 bg-violet-50 text-violet-700',
+};
+
 export default function App() {
   const [level, setLevel] = useState<number>(() =>
     readStoredNumber(STORAGE_KEY_LEVEL, 1)
@@ -79,6 +88,10 @@ export default function App() {
     generateLevel(readStoredNumber(STORAGE_KEY_LEVEL, 1), 0)
   );
   const [tubes, setTubes] = useState<Tube[]>(() => cloneTubes(levelData.tubes));
+  const [hiddenCounts, setHiddenCounts] = useState<number[]>(() => [
+    ...levelData.initialHiddenCounts,
+  ]);
+  const [corkUnlocked, setCorkUnlocked] = useState<boolean>(false);
   const [history, setHistory] = useState<MoveRecord[]>([]);
   const [moves, setMoves] = useState<number>(0);
   const [undosRemaining, setUndosRemaining] = useState<number>(
@@ -177,10 +190,15 @@ export default function App() {
     };
   }, [clearFlightTimers]);
 
+  const activeLockedIndex =
+    levelData.lockedTubeIndex !== null && !corkUnlocked
+      ? levelData.lockedTubeIndex
+      : null;
+
   const won = useMemo(() => isGameWon(tubes), [tubes]);
   const deadlocked = useMemo(
-    () => !won && !hasAnyValidMove(tubes),
-    [won, tubes]
+    () => !won && !hasAnyValidMove(tubes, activeLockedIndex),
+    [won, tubes, activeLockedIndex]
   );
 
   const loadLevel = useCallback(
@@ -193,6 +211,8 @@ export default function App() {
       setVariant(nextVariant);
       setLevelData(data);
       setTubes(cloneTubes(data.tubes));
+      setHiddenCounts([...data.initialHiddenCounts]);
+      setCorkUnlocked(false);
       setHistory([]);
       setMoves(0);
       setUndosRemaining(MAX_UNDOS_PER_LEVEL);
@@ -247,6 +267,15 @@ export default function App() {
         setHint(null);
       }
 
+      // Locked / corked tube cannot be selected or poured into until unlocked
+      if (activeLockedIndex === index) {
+        triggerShake(index);
+        if (selectedIndex !== null) {
+          setSelectedIndex(null);
+        }
+        return;
+      }
+
       // Case 1: Nothing selected yet
       if (selectedIndex === null) {
         if (tubes[index].length === 0) {
@@ -277,7 +306,21 @@ export default function App() {
 
       const nextMoves = moves + 1;
       const prevTubesSnapshot = cloneTubes(tubes);
+      const prevHiddenSnapshot = [...hiddenCounts];
+      const prevCorkSnapshot = corkUnlocked;
       const prevMovesSnapshot = moves;
+
+      const nextHidden = [...prevHiddenSnapshot];
+      if (result.nextTubes[fromIndex].length <= nextHidden[fromIndex]) {
+        nextHidden[fromIndex] = Math.max(
+          0,
+          result.nextTubes[fromIndex].length - 1
+        );
+      }
+      const nextCorkUnlocked =
+        prevCorkSnapshot ||
+        (levelData.lockedTubeIndex !== null &&
+          result.nextTubes.some(isTubeComplete));
 
       const prefersReducedMotion =
         typeof window !== 'undefined' &&
@@ -288,9 +331,16 @@ export default function App() {
       if (prefersReducedMotion || !srcAnchor || !dstAnchor) {
         setHistory((prev) => [
           ...prev,
-          { tubes: prevTubesSnapshot, moves: prevMovesSnapshot },
+          {
+            tubes: prevTubesSnapshot,
+            hiddenCounts: prevHiddenSnapshot,
+            corkUnlocked: prevCorkSnapshot,
+            moves: prevMovesSnapshot,
+          },
         ]);
         setTubes(result.nextTubes);
+        setHiddenCounts(nextHidden);
+        setCorkUnlocked(nextCorkUnlocked);
         setMoves(nextMoves);
         setSelectedIndex(null);
 
@@ -304,7 +354,10 @@ export default function App() {
         if (solvedNow) {
           soundFx.playWin();
           recordWinBest(nextMoves);
-        } else if (isTubeComplete(result.nextTubes[toIndex])) {
+        } else if (
+          isTubeComplete(result.nextTubes[toIndex]) ||
+          (!prevCorkSnapshot && nextCorkUnlocked)
+        ) {
           soundFx.playTubeComplete();
         } else {
           soundFx.playPour(result.pouredCount);
@@ -391,16 +444,26 @@ export default function App() {
       const returnTimer = window.setTimeout(() => {
         setHistory((prev) => [
           ...prev,
-          { tubes: prevTubesSnapshot, moves: prevMovesSnapshot },
+          {
+            tubes: prevTubesSnapshot,
+            hiddenCounts: prevHiddenSnapshot,
+            corkUnlocked: prevCorkSnapshot,
+            moves: prevMovesSnapshot,
+          },
         ]);
         setTubes(result.nextTubes);
+        setHiddenCounts(nextHidden);
+        setCorkUnlocked(nextCorkUnlocked);
         setMoves(nextMoves);
 
         const solvedNow = isGameWon(result.nextTubes);
         if (solvedNow) {
           soundFx.playWin();
           recordWinBest(nextMoves);
-        } else if (isTubeComplete(result.nextTubes[toIndex])) {
+        } else if (
+          isTubeComplete(result.nextTubes[toIndex]) ||
+          (!prevCorkSnapshot && nextCorkUnlocked)
+        ) {
           soundFx.playTubeComplete();
         }
 
@@ -434,8 +497,12 @@ export default function App() {
       won,
       isPouring,
       hint,
+      activeLockedIndex,
       selectedIndex,
       tubes,
+      hiddenCounts,
+      corkUnlocked,
+      levelData.lockedTubeIndex,
       moves,
       triggerShake,
       recordWinBest,
@@ -448,6 +515,8 @@ export default function App() {
     const last = history[history.length - 1];
     setHistory((prev) => prev.slice(0, -1));
     setTubes(cloneTubes(last.tubes));
+    setHiddenCounts([...last.hiddenCounts]);
+    setCorkUnlocked(last.corkUnlocked);
     setMoves(last.moves);
     setUndosRemaining((prev) => Math.max(0, prev - 1));
     setSelectedIndex(null);
@@ -459,6 +528,8 @@ export default function App() {
     if (isPouring) return;
     clearFlightTimers();
     setTubes(cloneTubes(levelData.tubes));
+    setHiddenCounts([...levelData.initialHiddenCounts]);
+    setCorkUnlocked(false);
     setHistory([]);
     setMoves(0);
     setUndosRemaining(MAX_UNDOS_PER_LEVEL);
@@ -474,10 +545,12 @@ export default function App() {
   const handleAddTube = useCallback(() => {
     if (extraTubeUsed || won || isPouring) return;
     setTubes((prev) => [...prev, []]);
+    setHiddenCounts((prev) => [...prev, 0]);
     setHistory((prev) =>
       prev.map((entry) => ({
         ...entry,
         tubes: [...cloneTubes(entry.tubes), []],
+        hiddenCounts: [...entry.hiddenCounts, 0],
       }))
     );
     setExtraTubeUsed(true);
@@ -487,7 +560,7 @@ export default function App() {
 
   const handleHint = useCallback(() => {
     if (won || isPouring) return;
-    const suggested = findHintMove(tubes);
+    const suggested = findHintMove(tubes, activeLockedIndex);
     if (!suggested) {
       soundFx.playInvalid();
       return;
@@ -495,7 +568,7 @@ export default function App() {
     setHint(suggested);
     setSelectedIndex(suggested.fromIndex);
     soundFx.playSelect();
-  }, [won, isPouring, tubes]);
+  }, [won, isPouring, tubes, activeLockedIndex]);
 
   // Keyboard shortcuts: 1-9 & 0 for tubes, Z/Backspace for undo, R for restart, H for hint, Esc to deselect
   useEffect(() => {
@@ -601,6 +674,14 @@ export default function App() {
                   <ChevronRight className="h-3.5 w-3.5" />
                 </button>
               </div>
+              <span
+                className={[
+                  'inline-flex items-center rounded-md border px-1.5 py-0.5 text-[10px] sm:text-xs font-semibold leading-none',
+                  DIFFICULTY_BADGE_CLASSES[levelData.difficulty],
+                ].join(' ')}
+              >
+                {levelData.difficulty}
+              </span>
               <span aria-hidden="true">·</span>
               <span className="font-medium text-slate-600">Moves: {moves}</span>
               {bestMovesMap[level] !== undefined && (
@@ -713,6 +794,7 @@ export default function App() {
               const validTarget =
                 selectedIndex !== null &&
                 selectedIndex !== idx &&
+                activeLockedIndex !== idx &&
                 canPour(tubes[selectedIndex], tube);
               const hintRole =
                 hint?.fromIndex === idx
@@ -735,6 +817,8 @@ export default function App() {
                   key={idx}
                   index={idx}
                   tube={tube}
+                  hiddenCount={hiddenCounts[idx] ?? 0}
+                  isLocked={activeLockedIndex === idx}
                   isSelected={selectedIndex === idx}
                   isShaking={shakingIndex === idx}
                   isValidTarget={validTarget}
@@ -789,6 +873,7 @@ export default function App() {
                 const validTarget =
                   selectedIndex !== null &&
                   selectedIndex !== idx &&
+                  activeLockedIndex !== idx &&
                   canPour(tubes[selectedIndex], tube);
                 const hintRole =
                   hint?.fromIndex === idx
@@ -810,6 +895,8 @@ export default function App() {
                     key={idx}
                     index={idx}
                     tube={tube}
+                    hiddenCount={hiddenCounts[idx] ?? 0}
+                    isLocked={activeLockedIndex === idx}
                     isSelected={selectedIndex === idx}
                     isShaking={shakingIndex === idx}
                     isValidTarget={validTarget}
@@ -872,11 +959,17 @@ export default function App() {
           </div>
         )}
 
-        {/* Non-blocking deadlock notice */}
-        {deadlocked && (
+        {/* Non-blocking deadlock or corked-tube notice */}
+        {deadlocked ? (
           <p className="mt-2 text-xs sm:text-sm font-medium text-amber-700 text-center">
             No valid moves left — use Undo, Restart, or + Tube below.
           </p>
+        ) : (
+          activeLockedIndex !== null && (
+            <p className="mt-1.5 text-[11px] sm:text-xs font-medium text-amber-700/90 text-center">
+              Sort 1 full tube to uncork the locked tube
+            </p>
+          )
         )}
       </main>
 

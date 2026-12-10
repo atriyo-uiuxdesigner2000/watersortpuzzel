@@ -1,5 +1,11 @@
 import { LIQUID_PALETTE_ORDER, TUBE_CAPACITY } from '../constants/colors';
-import type { HintMove, LevelData, LiquidColorId, Tube } from '../types/game';
+import type {
+  DifficultyTier,
+  HintMove,
+  LevelData,
+  LiquidColorId,
+  Tube,
+} from '../types/game';
 
 export function cloneTubes(tubes: Tube[]): Tube[] {
   return tubes.map((tube) => [...tube]);
@@ -66,7 +72,10 @@ export function executePour(
 
   const nextTubes = cloneTubes(tubes);
   const movedColor = nextTubes[fromIndex][nextTubes[fromIndex].length - 1];
-  nextTubes[fromIndex].splice(nextTubes[fromIndex].length - pouredCount, pouredCount);
+  nextTubes[fromIndex].splice(
+    nextTubes[fromIndex].length - pouredCount,
+    pouredCount
+  );
   for (let i = 0; i < pouredCount; i++) {
     nextTubes[toIndex].push(movedColor);
   }
@@ -74,14 +83,16 @@ export function executePour(
   return { nextTubes, pouredCount };
 }
 
-export function hasAnyValidMove(tubes: Tube[]): boolean {
+export function hasAnyValidMove(
+  tubes: Tube[],
+  lockedIndex: number | null = null
+): boolean {
   for (let i = 0; i < tubes.length; i++) {
+    if (i === lockedIndex) continue;
     if (tubes[i].length === 0 || isTubeComplete(tubes[i])) continue;
     for (let j = 0; j < tubes.length; j++) {
-      if (i === j) continue;
+      if (i === j || j === lockedIndex) continue;
       if (canPour(tubes[i], tubes[j])) {
-        // Pouring a monochromatic tube into an empty tube doesn't create progress,
-        // so only count it as a meaningful move if there's another non-trivial option.
         if (tubes[j].length === 0 && isTubeMonochromatic(tubes[i])) {
           continue;
         }
@@ -92,11 +103,15 @@ export function hasAnyValidMove(tubes: Tube[]): boolean {
   return false;
 }
 
-function canonicalKey(tubes: Tube[]): string {
-  return tubes
-    .map((t) => t.join(','))
-    .sort()
-    .join('|');
+function canonicalKey(tubes: Tube[], lockedIndex: number | null): string {
+  const lockedMarker = lockedIndex !== null ? `L${lockedIndex}:` : 'U:';
+  return (
+    lockedMarker +
+    tubes
+      .map((t, idx) => (idx === lockedIndex ? `X${t.join(',')}` : t.join(',')))
+      .sort()
+      .join('|')
+  );
 }
 
 interface CandidateMove {
@@ -105,11 +120,15 @@ interface CandidateMove {
   score: number;
 }
 
-function getRankedSolverMoves(tubes: Tube[]): CandidateMove[] {
+function getRankedSolverMoves(
+  tubes: Tube[],
+  lockedIndex: number | null = null
+): CandidateMove[] {
   const moves: CandidateMove[] = [];
   let usedEmptyTarget = false;
 
   for (let i = 0; i < tubes.length; i++) {
+    if (i === lockedIndex) continue;
     const src = tubes[i];
     if (src.length === 0 || isTubeComplete(src)) continue;
 
@@ -117,14 +136,12 @@ function getRankedSolverMoves(tubes: Tube[]): CandidateMove[] {
     const pourable = getConsecutiveTopCount(src);
 
     for (let j = 0; j < tubes.length; j++) {
-      if (i === j) continue;
+      if (i === j || j === lockedIndex) continue;
       const dst = tubes[j];
       if (!canPour(src, dst)) continue;
 
-      // Never move a monochromatic stack into an empty tube (symmetry / loop)
       if (dst.length === 0 && srcMono) continue;
 
-      // Only try one empty tube target per source since all empty tubes are identical
       if (dst.length === 0) {
         if (usedEmptyTarget) continue;
         usedEmptyTarget = true;
@@ -132,7 +149,6 @@ function getRankedSolverMoves(tubes: Tube[]): CandidateMove[] {
 
       const space = TUBE_CAPACITY - dst.length;
       const unitsMoved = Math.min(pourable, space);
-      // Avoid partial pours that leave the same color behind unless completing destination
       if (unitsMoved < pourable && dst.length + unitsMoved < TUBE_CAPACITY) {
         continue;
       }
@@ -141,15 +157,14 @@ function getRankedSolverMoves(tubes: Tube[]): CandidateMove[] {
       if (dst.length > 0) {
         score += 20;
         if (isTubeMonochromatic(dst) && dst.length + unitsMoved === TUBE_CAPACITY) {
-          score += 50; // Completes a tube
+          score += 55;
         } else if (isTubeMonochromatic(dst)) {
           score += 25;
         }
         if (unitsMoved === src.length) {
-          score += 15; // Empties a source tube
+          score += 15;
         }
       } else {
-        // Pouring into empty tube to uncover mixed layers below
         score += 5 + (src.length - unitsMoved);
       }
 
@@ -163,30 +178,48 @@ function getRankedSolverMoves(tubes: Tube[]): CandidateMove[] {
 
 export function solvePuzzle(
   initialTubes: Tube[],
-  maxNodes = 6000
+  maxNodes = 9000,
+  initialLockedIndex: number | null = null
 ): HintMove[] | null {
   if (isGameWon(initialTubes)) return [];
 
+  const startLocked =
+    initialLockedIndex !== null && !initialTubes.some(isTubeComplete)
+      ? initialLockedIndex
+      : null;
+
   const visited = new Set<string>();
-  visited.add(canonicalKey(initialTubes));
+  visited.add(canonicalKey(initialTubes, startLocked));
   let nodes = 0;
 
-  function dfs(state: Tube[], path: HintMove[]): HintMove[] | null {
+  function dfs(
+    state: Tube[],
+    path: HintMove[],
+    lockedIdx: number | null
+  ): HintMove[] | null {
     if (isGameWon(state)) return path;
     if (nodes >= maxNodes) return null;
     nodes++;
 
-    const candidates = getRankedSolverMoves(state);
+    const activeLock =
+      lockedIdx !== null && state.some(isTubeComplete) ? null : lockedIdx;
+
+    const candidates = getRankedSolverMoves(state, activeLock);
     for (const move of candidates) {
       const result = executePour(state, move.from, move.to);
       if (!result) continue;
 
-      const key = canonicalKey(result.nextTubes);
+      const nextLock =
+        activeLock !== null && result.nextTubes.some(isTubeComplete)
+          ? null
+          : activeLock;
+
+      const key = canonicalKey(result.nextTubes, nextLock);
       if (visited.has(key)) continue;
       visited.add(key);
 
       path.push({ fromIndex: move.from, toIndex: move.to });
-      const solved = dfs(result.nextTubes, path);
+      const solved = dfs(result.nextTubes, path, nextLock);
       if (solved) return solved;
       path.pop();
     }
@@ -194,17 +227,19 @@ export function solvePuzzle(
     return null;
   }
 
-  return dfs(cloneTubes(initialTubes), []);
+  return dfs(cloneTubes(initialTubes), [], startLocked);
 }
 
-export function findHintMove(tubes: Tube[]): HintMove | null {
-  const solution = solvePuzzle(tubes, 8000);
+export function findHintMove(
+  tubes: Tube[],
+  lockedIndex: number | null = null
+): HintMove | null {
+  const solution = solvePuzzle(tubes, 10000, lockedIndex);
   if (solution && solution.length > 0) {
     return solution[0];
   }
 
-  // Fallback to highest-scoring legal move if state is deep or unsolvable
-  const ranked = getRankedSolverMoves(tubes);
+  const ranked = getRankedSolverMoves(tubes, lockedIndex);
   if (ranked.length > 0) {
     return { fromIndex: ranked[0].from, toIndex: ranked[0].to };
   }
@@ -231,26 +266,82 @@ function shuffleWithRng<T>(arr: T[], rng: () => number): T[] {
   return copy;
 }
 
-export function getLevelDifficulty(level: number): {
+export interface DifficultyProfile {
+  difficulty: DifficultyTier;
   colorCount: number;
   emptyCount: number;
   maxAdjacentPairs: number;
-} {
-  // Levels 1-2 (Easy): 3-4 colors + 2 empty tubes
-  if (level <= 1) return { colorCount: 3, emptyCount: 2, maxAdjacentPairs: 4 };
-  if (level === 2) return { colorCount: 4, emptyCount: 2, maxAdjacentPairs: 4 };
-  // Levels 3-5 (Medium): 5-6 colors + 2 empty tubes
-  if (level === 3) return { colorCount: 5, emptyCount: 2, maxAdjacentPairs: 4 };
-  if (level <= 5) return { colorCount: 6, emptyCount: 2, maxAdjacentPairs: 4 };
-  // Levels 6-9 (Hard): 7-8 colors + 2 empty tubes, very few adjacent matching colors
-  if (level <= 7) return { colorCount: 7, emptyCount: 2, maxAdjacentPairs: 2 };
-  if (level <= 9) return { colorCount: 8, emptyCount: 2, maxAdjacentPairs: 2 };
-  // Levels 10-14 (Hardest): 9-10 colors + 2 empty tubes, zero adjacent matching colors
-  if (level <= 11) return { colorCount: 9, emptyCount: 2, maxAdjacentPairs: 0 };
-  if (level <= 14) return { colorCount: 10, emptyCount: 2, maxAdjacentPairs: 0 };
-  // Levels 15+ (Extreme): 11-12 colors + 2 empty tubes, zero adjacent matching colors
-  if (level <= 17) return { colorCount: 11, emptyCount: 2, maxAdjacentPairs: 0 };
-  return { colorCount: 12, emptyCount: 2, maxAdjacentPairs: 0 };
+  mysteryTubesRatio: number;
+  maxHiddenPerTube: number;
+  hasLockedTube: boolean;
+}
+
+export function getLevelDifficulty(level: number): DifficultyProfile {
+  // Strictly 2 empty buffer tubes on every level; scale colors fast for deep strategy
+  if (level <= 1) {
+    return {
+      difficulty: 'Easy',
+      colorCount: 4,
+      emptyCount: 2,
+      maxAdjacentPairs: 2,
+      mysteryTubesRatio: 0,
+      maxHiddenPerTube: 0,
+      hasLockedTube: false,
+    };
+  }
+  if (level === 2) {
+    return {
+      difficulty: 'Medium',
+      colorCount: 5,
+      emptyCount: 2,
+      maxAdjacentPairs: 1,
+      mysteryTubesRatio: 0,
+      maxHiddenPerTube: 0,
+      hasLockedTube: false,
+    };
+  }
+  if (level === 3) {
+    return {
+      difficulty: 'Hard',
+      colorCount: 7,
+      emptyCount: 2,
+      maxAdjacentPairs: 0,
+      mysteryTubesRatio: 0,
+      maxHiddenPerTube: 0,
+      hasLockedTube: true,
+    };
+  }
+  if (level <= 5) {
+    return {
+      difficulty: 'Hard',
+      colorCount: 8,
+      emptyCount: 2,
+      maxAdjacentPairs: 0,
+      mysteryTubesRatio: 0.45,
+      maxHiddenPerTube: 1,
+      hasLockedTube: false,
+    };
+  }
+  if (level <= 8) {
+    return {
+      difficulty: 'Expert',
+      colorCount: level === 6 ? 9 : 10,
+      emptyCount: 2,
+      maxAdjacentPairs: 0,
+      mysteryTubesRatio: 0.6,
+      maxHiddenPerTube: 2,
+      hasLockedTube: level % 3 === 0,
+    };
+  }
+  return {
+    difficulty: 'Master',
+    colorCount: level <= 11 ? 11 : 12,
+    emptyCount: 2,
+    maxAdjacentPairs: 0,
+    mysteryTubesRatio: 0.72,
+    maxHiddenPerTube: 2,
+    hasLockedTube: level % 3 === 0,
+  };
 }
 
 function countAdjacentPairs(tubes: Tube[]): number {
@@ -265,6 +356,156 @@ function countAdjacentPairs(tubes: Tube[]): number {
   return pairs;
 }
 
+/**
+ * Exact reversible un-pour step (exact inverse of a valid forward pour).
+ * Moving `k` top units of `X` from `from` -> `to` guarantees `to -> from` is
+ * a valid forward move back to the previous solvable state.
+ */
+function getReversibleUnpours(
+  tubes: Tube[],
+  rng: () => number
+): Array<{ from: number; to: number; k: number; score: number }> {
+  const candidates: Array<{
+    from: number;
+    to: number;
+    k: number;
+    score: number;
+  }> = [];
+
+  for (let b = 0; b < tubes.length; b++) {
+    const src = tubes[b];
+    if (src.length === 0) continue;
+    const x = src[src.length - 1];
+    const topRun = getConsecutiveTopCount(src);
+
+    // Only exact reversible k values: either empty `src` (k === src.length if mono)
+    // or leave at least 1 `x` on top of `src` (k < topRun).
+    const validKs: number[] = [];
+    if (topRun === src.length) {
+      for (let k = 1; k <= topRun; k++) validKs.push(k);
+    } else {
+      for (let k = 1; k < topRun; k++) validKs.push(k);
+    }
+    if (validKs.length === 0) continue;
+
+    for (let a = 0; a < tubes.length; a++) {
+      if (a === b) continue;
+      const dst = tubes[a];
+      const dstTop = getTopColor(dst);
+
+      for (const k of validKs) {
+        if (dst.length + k > TUBE_CAPACITY) continue;
+        // Must have dstTop !== x so `a -> b` pours back exactly `k` units
+        if (dstTop === x) continue;
+
+        let score = rng() * 12;
+        if (dst.length > 0 && k === 1) score += 26;
+        if (topRun >= 2 && k === 1) score += 18;
+        if (dst.length === 0 && topRun === 4 && k === 2) score += 14;
+        if (src.length === 4 && dst.length > 0) score += 10;
+
+        candidates.push({ from: b, to: a, k, score });
+      }
+    }
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+  return candidates;
+}
+
+/**
+ * Generates a guaranteed-solvable board by starting from solved tubes
+ * and executing reversible backward un-pour moves, then normalizing to
+ * `colorCount` full tubes + 2 empty buffer tubes.
+ */
+function reverseScrambleFromSolved(
+  activeColors: LiquidColorId[],
+  emptyCount: number,
+  maxAdjacentPairs: number,
+  rng: () => number
+): Tube[] | null {
+  const colorCount = activeColors.length;
+  const tubes: Tube[] = activeColors.map((c) =>
+    Array.from({ length: TUBE_CAPACITY }, () => c)
+  );
+  for (let e = 0; e < emptyCount; e++) {
+    tubes.push([]);
+  }
+
+  // Step 1: Scramble backward using strictly reversible un-pours
+  const totalSteps = colorCount * 14;
+  for (let step = 0; step < totalSteps; step++) {
+    const moves = getReversibleUnpours(tubes, rng);
+    if (moves.length === 0) break;
+
+    const pickIdx = Math.min(
+      moves.length - 1,
+      Math.floor(rng() * Math.min(4, moves.length))
+    );
+    const chosen = moves[pickIdx];
+    const moved = tubes[chosen.from].splice(
+      tubes[chosen.from].length - chosen.k,
+      chosen.k
+    );
+    tubes[chosen.to].push(...moved);
+  }
+
+  // Step 2: Consolidate back into `colorCount` full tubes + 2 empty tubes
+  // using reversible un-pours (draining partial tubes onto open <4 tubes).
+  for (let settle = 0; settle < 60; settle++) {
+    const emptyTubes = tubes.filter((t) => t.length === 0).length;
+    const partialIndices = tubes
+      .map((t, idx) => ({ len: t.length, idx }))
+      .filter((x) => x.len > 0 && x.len < TUBE_CAPACITY);
+
+    if (emptyTubes === emptyCount && partialIndices.length === 0) {
+      break;
+    }
+
+    const moves = getReversibleUnpours(tubes, rng).filter((m) => {
+      const fromLen = tubes[m.from].length;
+      const toLen = tubes[m.to].length;
+      // Prefer draining smaller partial tubes into larger partial tubes
+      return fromLen < TUBE_CAPACITY && toLen > 0 && toLen + m.k <= TUBE_CAPACITY;
+    });
+
+    if (moves.length === 0) {
+      // Allow moving from a full tube or into empty if needed to unblock
+      const anyMoves = getReversibleUnpours(tubes, rng);
+      if (anyMoves.length === 0) break;
+      const m = anyMoves[0];
+      const moved = tubes[m.from].splice(tubes[m.from].length - m.k, m.k);
+      tubes[m.to].push(...moved);
+    } else {
+      moves.sort((a, b) => {
+        const aScore =
+          (tubes[a.from].length === a.k ? 40 : 0) +
+          (tubes[a.to].length + a.k === TUBE_CAPACITY ? 30 : 0);
+        const bScore =
+          (tubes[b.from].length === b.k ? 40 : 0) +
+          (tubes[b.to].length + b.k === TUBE_CAPACITY ? 30 : 0);
+        return bScore - aScore;
+      });
+      const m = moves[0];
+      const moved = tubes[m.from].splice(tubes[m.from].length - m.k, m.k);
+      tubes[m.to].push(...moved);
+    }
+  }
+
+  // Sort tubes so the 2 empty buffer tubes sit at the end
+  const filled = tubes.filter((t) => t.length === TUBE_CAPACITY);
+  const empties = tubes.filter((t) => t.length === 0);
+  if (filled.length !== colorCount || empties.length !== emptyCount) {
+    return null;
+  }
+
+  const ordered = [...shuffleWithRng(filled, rng), ...empties];
+  if (countAdjacentPairs(ordered) > maxAdjacentPairs) {
+    return null;
+  }
+  return ordered;
+}
+
 function buildConstrainedTubes(
   activeColors: LiquidColorId[],
   emptyCount: number,
@@ -272,173 +513,215 @@ function buildConstrainedTubes(
   rng: () => number
 ): Tube[] | null {
   const colorCount = activeColors.length;
+  const remaining = new Map<LiquidColorId, number>();
+  for (const c of activeColors) {
+    remaining.set(c, TUBE_CAPACITY);
+  }
 
-  // For zero or low adjacent-pair targets, use greedy remaining-count placement
-  if (maxAdjacentPairs <= 2) {
-    const remaining = new Map<LiquidColorId, number>();
-    for (const c of activeColors) {
-      remaining.set(c, TUBE_CAPACITY);
+  const tubes: Tube[] = Array.from({ length: colorCount }, () => []);
+  for (let t = 0; t < colorCount; t++) {
+    for (let slot = 0; slot < TUBE_CAPACITY; slot++) {
+      const prevColor = slot > 0 ? tubes[t][slot - 1] : null;
+      const available = activeColors.filter((c) => (remaining.get(c) ?? 0) > 0);
+      const nonMatching = available.filter((c) => c !== prevColor);
+
+      const candidates = nonMatching.length > 0 ? nonMatching : available;
+      if (candidates.length === 0) return null;
+
+      const ranked = candidates
+        .map((c) => ({
+          color: c,
+          weight: (remaining.get(c) ?? 0) * 2 + rng() * 1.4,
+        }))
+        .sort((a, b) => b.weight - a.weight);
+
+      const chosen = ranked[0].color;
+      tubes[t].push(chosen);
+      remaining.set(chosen, (remaining.get(chosen) ?? 1) - 1);
     }
+  }
 
-    const tubes: Tube[] = Array.from({ length: colorCount }, () => []);
-    for (let t = 0; t < colorCount; t++) {
-      for (let slot = 0; slot < TUBE_CAPACITY; slot++) {
-        const prevColor = slot > 0 ? tubes[t][slot - 1] : null;
-        const available = activeColors.filter((c) => (remaining.get(c) ?? 0) > 0);
-        const nonMatching = available.filter((c) => c !== prevColor);
-
-        const candidates = nonMatching.length > 0 ? nonMatching : available;
-        if (candidates.length === 0) return null;
-
-        // Sort mostly by remaining count descending (with slight seeded jitter)
-        // so we don't trap duplicate units in the final tube.
-        const ranked = candidates
-          .map((c) => ({
-            color: c,
-            weight: (remaining.get(c) ?? 0) * 2 + rng() * 1.35,
-          }))
-          .sort((a, b) => b.weight - a.weight);
-
-        const chosen = ranked[0].color;
-        tubes[t].push(chosen);
-        remaining.set(chosen, (remaining.get(chosen) ?? 1) - 1);
-      }
-    }
-
-    // Repair any accidental adjacent pair when maxAdjacentPairs === 0
-    if (maxAdjacentPairs === 0) {
-      for (let pass = 0; pass < 30; pass++) {
-        let fixedAny = false;
-        for (let t = 0; t < colorCount; t++) {
-          for (let s = 1; s < TUBE_CAPACITY; s++) {
-            if (tubes[t][s] === tubes[t][s - 1]) {
-              const badColor = tubes[t][s];
-              const nextColor = s + 1 < TUBE_CAPACITY ? tubes[t][s + 1] : null;
-              // Find a swap slot in another tube that leaves both tubes conflict-free
-              let swapped = false;
-              for (let ot = 0; ot < colorCount && !swapped; ot++) {
-                if (ot === t) continue;
-                for (let os = 0; os < TUBE_CAPACITY && !swapped; os++) {
-                  const cand = tubes[ot][os];
-                  if (cand === badColor || cand === tubes[t][s - 1] || cand === nextColor) {
-                    continue;
-                  }
-                  const otPrev = os > 0 ? tubes[ot][os - 1] : null;
-                  const otNext = os + 1 < TUBE_CAPACITY ? tubes[ot][os + 1] : null;
-                  if (badColor !== otPrev && badColor !== otNext) {
-                    tubes[t][s] = cand;
-                    tubes[ot][os] = badColor;
-                    swapped = true;
-                    fixedAny = true;
-                  }
+  if (maxAdjacentPairs === 0) {
+    for (let pass = 0; pass < 35; pass++) {
+      let fixedAny = false;
+      for (let t = 0; t < colorCount; t++) {
+        for (let s = 1; s < TUBE_CAPACITY; s++) {
+          if (tubes[t][s] === tubes[t][s - 1]) {
+            const badColor = tubes[t][s];
+            const nextColor = s + 1 < TUBE_CAPACITY ? tubes[t][s + 1] : null;
+            let swapped = false;
+            for (let ot = 0; ot < colorCount && !swapped; ot++) {
+              if (ot === t) continue;
+              for (let os = 0; os < TUBE_CAPACITY && !swapped; os++) {
+                const cand = tubes[ot][os];
+                if (
+                  cand === badColor ||
+                  cand === tubes[t][s - 1] ||
+                  cand === nextColor
+                ) {
+                  continue;
+                }
+                const otPrev = os > 0 ? tubes[ot][os - 1] : null;
+                const otNext = os + 1 < TUBE_CAPACITY ? tubes[ot][os + 1] : null;
+                if (badColor !== otPrev && badColor !== otNext) {
+                  tubes[t][s] = cand;
+                  tubes[ot][os] = badColor;
+                  swapped = true;
+                  fixedAny = true;
                 }
               }
             }
           }
         }
-        if (!fixedAny) break;
       }
-    }
-
-    if (countAdjacentPairs(tubes) > maxAdjacentPairs) {
-      return null;
-    }
-
-    for (let e = 0; e < emptyCount; e++) {
-      tubes.push([]);
-    }
-    return tubes;
-  }
-
-  // Standard seeded Fisher-Yates shuffle for Easy/Medium tiers
-  const pool: LiquidColorId[] = [];
-  for (const color of activeColors) {
-    for (let k = 0; k < TUBE_CAPACITY; k++) {
-      pool.push(color);
+      if (!fixedAny) break;
     }
   }
-  const shuffled = shuffleWithRng(pool, rng);
-  const tubes: Tube[] = [];
-  for (let i = 0; i < colorCount; i++) {
-    tubes.push(shuffled.slice(i * TUBE_CAPACITY, (i + 1) * TUBE_CAPACITY));
+
+  if (countAdjacentPairs(tubes) > maxAdjacentPairs) {
+    return null;
   }
+
   for (let e = 0; e < emptyCount; e++) {
     tubes.push([]);
   }
   return tubes;
 }
 
+function buildHiddenCounts(
+  tubes: Tube[],
+  profile: DifficultyProfile,
+  lockedTubeIndex: number | null,
+  rng: () => number
+): number[] {
+  const hiddenCounts = tubes.map(() => 0);
+  if (profile.mysteryTubesRatio <= 0 || profile.maxHiddenPerTube <= 0) {
+    return hiddenCounts;
+  }
+
+  const eligibleIndices = tubes
+    .map((t, idx) => ({ t, idx }))
+    .filter(({ t, idx }) => t.length === TUBE_CAPACITY && idx !== lockedTubeIndex)
+    .map(({ idx }) => idx);
+
+  const shuffledEligible = shuffleWithRng(eligibleIndices, rng);
+  const countToHide = Math.max(
+    1,
+    Math.round(shuffledEligible.length * profile.mysteryTubesRatio)
+  );
+
+  for (let i = 0; i < Math.min(countToHide, shuffledEligible.length); i++) {
+    const idx = shuffledEligible[i];
+    const hideAmount =
+      profile.maxHiddenPerTube === 2 && rng() > 0.38 ? 2 : 1;
+    hiddenCounts[idx] = Math.min(hideAmount, tubes[idx].length - 1);
+  }
+
+  return hiddenCounts;
+}
+
 export function generateLevel(level: number, variant = 0): LevelData {
-  const { colorCount, emptyCount, maxAdjacentPairs } =
-    getLevelDifficulty(level);
+  const profile = getLevelDifficulty(level);
+  const { colorCount, emptyCount, maxAdjacentPairs, hasLockedTube } = profile;
   const activeColors = LIQUID_PALETTE_ORDER.slice(0, colorCount);
 
-  for (let attempt = 0; attempt < 60; attempt++) {
+  // Attempt 1..25: Pure reverse-shuffle from solved tubes (exact valid inverse pours)
+  for (let attempt = 0; attempt < 45; attempt++) {
     const rng = createSeededRng(level * 1009 + variant * 7919 + attempt * 131);
-    const tubes = buildConstrainedTubes(
-      activeColors,
-      emptyCount,
-      maxAdjacentPairs,
-      rng
-    );
-    if (!tubes) continue;
 
-    // Ensure no tube starts already solved
-    const hasCompletedStart = tubes.some(
+    const candidateTubes =
+      attempt < 20
+        ? reverseScrambleFromSolved(
+            activeColors,
+            emptyCount,
+            maxAdjacentPairs,
+            rng
+          )
+        : buildConstrainedTubes(
+            activeColors,
+            emptyCount,
+            maxAdjacentPairs,
+            rng
+          );
+
+    if (!candidateTubes) continue;
+
+    const hasCompletedStart = candidateTubes.some(
       (t) => t.length === TUBE_CAPACITY && isTubeMonochromatic(t)
     );
     if (hasCompletedStart) continue;
 
-    if (countAdjacentPairs(tubes) > maxAdjacentPairs) continue;
+    if (countAdjacentPairs(candidateTubes) > maxAdjacentPairs) continue;
 
-    // Verify solvability and non-trivial depth
-    const solution = solvePuzzle(tubes, 8000);
+    const lockedTubeIndex = hasLockedTube
+      ? Math.floor(rng() * colorCount)
+      : null;
+
+    const solution = solvePuzzle(candidateTubes, 10000, lockedTubeIndex);
     if (solution && solution.length >= colorCount * 2) {
+      const initialHiddenCounts = buildHiddenCounts(
+        candidateTubes,
+        profile,
+        lockedTubeIndex,
+        rng
+      );
+
       return {
         level,
+        difficulty: profile.difficulty,
         colorCount,
         emptyCount,
-        tubes,
+        tubes: candidateTubes,
+        initialHiddenCounts,
+        lockedTubeIndex,
         parMoves: solution.length,
       };
     }
   }
 
-  // Deterministic guaranteed-solvable fallback honoring color counts & no solved start
-  const fallbackTubes: Tube[] = activeColors.map((c) =>
-    Array.from({ length: TUBE_CAPACITY }, () => c)
-  );
-  for (let e = 0; e < emptyCount; e++) {
-    fallbackTubes.push([]);
-  }
+  // Fallback: Constrained zero-adjacent mix verified solvable
   const rng = createSeededRng(level * 997 + variant * 313);
-  let swaps = 0;
-  while (
-    swaps < colorCount * 12 ||
-    fallbackTubes.some(
-      (t) => t.length === TUBE_CAPACITY && isTubeMonochromatic(t)
-    )
-  ) {
-    const a = Math.floor(rng() * colorCount);
-    const b = Math.floor(rng() * colorCount);
-    if (a === b) continue;
-    const idxA = Math.floor(rng() * TUBE_CAPACITY);
-    const idxB = Math.floor(rng() * TUBE_CAPACITY);
-    [fallbackTubes[a][idxA], fallbackTubes[b][idxB]] = [
-      fallbackTubes[b][idxB],
-      fallbackTubes[a][idxA],
-    ];
-    swaps++;
-    if (swaps > 250) break;
+  const fallbackTubes =
+    buildConstrainedTubes(activeColors, emptyCount, maxAdjacentPairs, rng) ??
+    (() => {
+      const base: Tube[] = activeColors.map((c) =>
+        Array.from({ length: TUBE_CAPACITY }, () => c)
+      );
+      for (let e = 0; e < emptyCount; e++) base.push([]);
+      for (let s = 0; s < colorCount * 14; s++) {
+        const a = Math.floor(rng() * colorCount);
+        const b = Math.floor(rng() * colorCount);
+        if (a === b) continue;
+        const ia = Math.floor(rng() * TUBE_CAPACITY);
+        const ib = Math.floor(rng() * TUBE_CAPACITY);
+        [base[a][ia], base[b][ib]] = [base[b][ib], base[a][ia]];
+      }
+      return base;
+    })();
+
+  // Only keep locked tube in fallback if verified solvable with lock
+  let lockedTubeIndex: number | null = hasLockedTube ? colorCount - 1 : null;
+  let fallbackSolution = solvePuzzle(fallbackTubes, 12000, lockedTubeIndex);
+  if (!fallbackSolution && lockedTubeIndex !== null) {
+    lockedTubeIndex = null;
+    fallbackSolution = solvePuzzle(fallbackTubes, 12000, null);
   }
 
-  const fallbackSolution = solvePuzzle(fallbackTubes, 8000);
+  const initialHiddenCounts = buildHiddenCounts(
+    fallbackTubes,
+    profile,
+    lockedTubeIndex,
+    rng
+  );
 
   return {
     level,
+    difficulty: profile.difficulty,
     colorCount,
     emptyCount,
     tubes: fallbackTubes,
+    initialHiddenCounts,
+    lockedTubeIndex,
     parMoves: fallbackSolution ? fallbackSolution.length : colorCount * 4,
   };
 }

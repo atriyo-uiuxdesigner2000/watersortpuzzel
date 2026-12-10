@@ -12,6 +12,8 @@ export type LiquidColorId =
   | 'wine'
   | 'slate';
 
+export type DifficultyTier = 'Easy' | 'Medium' | 'Hard' | 'Expert' | 'Master';
+
 export interface LiquidConfig {
   id: LiquidColorId;
   name: string;
@@ -27,6 +29,8 @@ export type Tube = LiquidColorId[];
 
 export interface MoveRecord {
   tubes: Tube[];
+  hiddenCounts: number[];
+  corkUnlocked: boolean;
   moves: number;
 }
 
@@ -37,8 +41,11 @@ export interface HintMove {
 
 export interface LevelData {
   level: number;
+  difficulty: DifficultyTier;
   colorCount: number;
   emptyCount: number;
   tubes: Tube[];
+  initialHiddenCounts: number[];
+  lockedTubeIndex: number | null;
   parMoves: number;
 }
