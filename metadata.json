@@ -1,0 +1,6 @@
+{
+  "name": "Water Sort Puzzle",
+  "description": "A clean, responsive Water Sort Puzzle game with glass test tubes, tactile liquid pouring physics, undo history, and progressive solvable levels.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
